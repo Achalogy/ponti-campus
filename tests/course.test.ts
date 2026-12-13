@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { Course, Module, validatePackage } from "../src";
 
@@ -151,14 +151,30 @@ describe("Course & Module (patrón Elysia)", () => {
     expect(entries).toContain("shared/app.js");
   });
 
-  test("course.listen sirve la interfaz de previsualización y los archivos del curso", async () => {
+  test("course.listen sirve la interfaz de previsualización, HTML y paquetes SCORM interactivos", async () => {
     const outDir = path.join(TMP_DIR, "preview-out");
+    const scormSrc = path.join(TMP_DIR, "preview-scorm-src");
+    await mkdir(path.join(scormSrc, "scormdriver"), { recursive: true });
+    await Bun.write(
+      path.join(scormSrc, "imsmanifest.xml"),
+      `<manifest><resources><resource identifier="r1" adlcp:scormtype="sco" href="scormdriver/indexAPI.html" /></resources></manifest>`
+    );
+    await Bun.write(
+      path.join(scormSrc, "scormdriver/indexAPI.html"),
+      "<h1>SCORM Interactivo</h1>"
+    );
+
     const curso = new Course({
       title: "Preview Test",
       keyword: "037334_2610_9999",
       manifestId: "D2L_9999",
     }).module("Módulo 1", (mod) =>
-      mod.page("hola", { title: "Hola", content: "<h1>Hola Preview</h1>" })
+      mod
+        .page("hola", { title: "Hola", content: "<h1>Hola Preview</h1>" })
+        .scorm("normalizacion", {
+          title: "Normalización",
+          sourceDir: scormSrc,
+        })
     );
 
     const server = await curso.listen(0, { outDir });
@@ -171,10 +187,18 @@ describe("Course & Module (patrón Elysia)", () => {
       const shellHtml = await shellRes.text();
       expect(shellHtml).toContain("Preview Test");
       expect(shellHtml).toContain("/hola.html");
+      expect(shellHtml).toContain("/__scorm/normalizacion/scormdriver/indexAPI.html");
+      expect(shellHtml).toContain("window.API =");
 
       const pageRes = await fetch(`${server.url}/hola.html`);
       expect(pageRes.status).toBe(200);
       expect(await pageRes.text()).toContain("Hola Preview");
+
+      const scormRes = await fetch(
+        `${server.url}/__scorm/normalizacion/scormdriver/indexAPI.html`
+      );
+      expect(scormRes.status).toBe(200);
+      expect(await scormRes.text()).toContain("SCORM Interactivo");
     } finally {
       server.stop();
     }

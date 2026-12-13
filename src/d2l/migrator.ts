@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 
 export interface MigrationResult {
@@ -97,6 +97,7 @@ export async function fromD2LZip(
 
     const usedSlugs = new Set<string>();
     const referencedResourceIds = new Set<string>();
+    const handledFiles = new Set<string>(["imsmanifest.xml"]);
     const stats = {
       modules: 0,
       pages: 0,
@@ -177,10 +178,11 @@ export async function fromD2LZip(
           );
         } else {
           stats.pages += 1;
-          const relHref = decodeURIComponent(res?.href ?? "");
+          const relHref = decodeURIComponent(res?.href ?? "").replaceAll("\\", "/");
           const srcHtml = relHref ? path.join(staging, relHref) : "";
           const destRel = `./pages/${slug}.html`;
           if (srcHtml && existsSync(srcHtml)) {
+            handledFiles.add(relHref);
             await copyFile(srcHtml, path.join(pagesDir, `${slug}.html`));
           } else {
             await Bun.write(
@@ -213,6 +215,7 @@ export async function fromD2LZip(
 
       if (D2L_CONFIG_TYPES.has(res.materialType)) {
         stats.configs += 1;
+        handledFiles.add(relHref);
         await mkdir(configDir, { recursive: true });
         const destFile = path.join(configDir, path.basename(relHref));
         await copyFile(srcPath, destFile);
@@ -222,6 +225,7 @@ export async function fromD2LZip(
         );
       } else if (res.materialType === "content") {
         stats.assets += 1;
+        handledFiles.add(relHref);
         const destFile = path.join(assetsDir, relHref);
         await mkdir(path.dirname(destFile), { recursive: true });
         await copyFile(srcPath, destFile);
@@ -230,6 +234,27 @@ export async function fromD2LZip(
           `  .asset(${JSON.stringify(relHref)}, { source: ${JSON.stringify(relDest)} })`
         );
       }
+    }
+
+    // Copiar imágenes, documentos y demás archivos estáticos del ZIP no declarados en <resources>
+    const allStagingFiles = await walkStagingFiles(staging);
+    for (const relFile of allStagingFiles) {
+      if (
+        handledFiles.has(relFile) ||
+        relFile.startsWith("contentservice_objects/") ||
+        /^cs_topic_\d+\.xml$/i.test(relFile) ||
+        /\.(?:xml|html?)$/i.test(relFile)
+      ) {
+        continue;
+      }
+      stats.assets += 1;
+      handledFiles.add(relFile);
+      const destFile = path.join(assetsDir, relFile);
+      await mkdir(path.dirname(destFile), { recursive: true });
+      await copyFile(path.join(staging, relFile), destFile);
+      extraLines.push(
+        `  .asset(${JSON.stringify(relFile)}, { source: ${JSON.stringify(`./assets/${relFile}`)} })`
+      );
     }
 
     const entryFile = path.join(outDir, "curso.ts");
@@ -445,4 +470,18 @@ function uniqueSlug(raw: string, used: Set<string>): string {
   }
   used.add(candidate);
   return candidate;
+}
+
+async function walkStagingFiles(rootDir: string, currentDir = rootDir): Promise<string[]> {
+  const entries = await readdir(currentDir, { withFileTypes: true });
+  const results: string[] = [];
+  for (const entry of entries) {
+    const full = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...(await walkStagingFiles(rootDir, full)));
+    } else {
+      results.push(path.relative(rootDir, full).split(path.sep).join("/"));
+    }
+  }
+  return results.sort();
 }

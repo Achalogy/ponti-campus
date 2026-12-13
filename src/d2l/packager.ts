@@ -39,10 +39,7 @@ export async function buildAndPackage<TContext extends Record<string, unknown>>(
   await rm(ctx.outDir, { recursive: true, force: true });
   await mkdir(ctx.outDir, { recursive: true });
 
-  // 4. Materializar páginas HTML y descriptores ContentService del árbol
-  await materializeNodes(ctx.nodes, ctx.outDir, { itemCounter: 0 });
-
-  // 5. Transformar, deduplicar por hash SHA-256 y escribir assets estáticos
+  // 4. Transformar, deduplicar por hash SHA-256 y escribir assets estáticos
   const transformedAssets: StaticAsset[] = [];
   for (let asset of ctx.assets) {
     for (const hook of hooks.transformAsset) {
@@ -69,6 +66,9 @@ export async function buildAndPackage<TContext extends Record<string, unknown>>(
       await copyFile(asset.sourcePath, dest);
     }
   }
+
+  // 5. Materializar páginas HTML y descriptores ContentService del árbol (remapeando aliases)
+  await materializeNodes(ctx.nodes, ctx.outDir, { itemCounter: 0 }, aliasMap);
 
   // 5. Construir imsmanifest.xml
   const builder = new ManifestBuilder();
@@ -134,37 +134,43 @@ export async function buildAndPackage<TContext extends Record<string, unknown>>(
 async function materializeNodes(
   nodes: CourseNode[],
   outDir: string,
-  state: { itemCounter: number }
+  state: { itemCounter: number },
+  aliasMap: Map<string, string>
 ): Promise<void> {
   for (const node of nodes) {
     state.itemCounter += 1;
     const currentId = state.itemCounter;
 
     if (node.type === "wrapper") {
-      await materializeNodes(node.children, outDir, state);
+      await materializeNodes(node.children, outDir, state, aliasMap);
     } else if (node.type === "html") {
-      await writeHtmlNode(node, outDir);
+      await writeHtmlNode(node, outDir, aliasMap);
     } else if (node.type === "contentservice") {
       await writeContentServiceNode(node, currentId, outDir);
     }
   }
 }
 
-async function writeHtmlNode(node: HtmlNode, outDir: string): Promise<void> {
+async function writeHtmlNode(
+  node: HtmlNode,
+  outDir: string,
+  aliasMap: Map<string, string>
+): Promise<void> {
   const dest = path.join(outDir, `${node.slug}.html`);
   await mkdir(path.dirname(dest), { recursive: true });
 
+  let html: string;
   if (node.content !== undefined) {
-    await Bun.write(dest, node.content);
+    html = node.content;
   } else if (node.sourcePath) {
     const file = Bun.file(node.sourcePath);
     if (!(await file.exists())) {
       throw new Error(`No se encontró el archivo fuente para "${node.slug}": ${node.sourcePath}`);
     }
-    await Bun.write(dest, file);
+    html = await file.text();
   } else {
     // HTML mínimo por defecto si no se proveyó contenido ni archivo fuente
-    const placeholder = `<!DOCTYPE html>
+    html = `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -175,8 +181,12 @@ async function writeHtmlNode(node: HtmlNode, outDir: string): Promise<void> {
 </body>
 </html>
 `;
-    await Bun.write(dest, placeholder);
   }
+
+  for (const [dup, canonical] of aliasMap.entries()) {
+    html = html.replaceAll(dup, canonical);
+  }
+  await Bun.write(dest, html);
 }
 
 async function writeContentServiceNode(

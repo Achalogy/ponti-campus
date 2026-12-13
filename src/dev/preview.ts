@@ -1,5 +1,11 @@
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { CourseNode, CourseMetadata, PackageResult } from "../core/types";
+import type {
+  ContentServiceNode,
+  CourseMetadata,
+  CourseNode,
+  PackageResult,
+} from "../core/types";
 import { escapeXml } from "../d2l/xml";
 
 export interface PreviewOptions {
@@ -13,16 +19,73 @@ export interface PreviewServer {
   stop: () => void;
 }
 
+interface ScormPreviewRoute {
+  dir: string;
+  entry: string;
+  node: ContentServiceNode;
+}
+
 /**
- * Genera el HTML de la interfaz de previsualización estilo Brightspace.
+ * Recolecta las rutas locales de paquetes SCORM (`sourceDir`) y detecta su archivo
+ * HTML de entrada desde el `imsmanifest.xml` interno o `node.entry`.
+ */
+function collectScormRoutes(
+  nodes: CourseNode[],
+  routes: Map<string, ScormPreviewRoute> = new Map()
+): Map<string, ScormPreviewRoute> {
+  for (const node of nodes) {
+    if (node.type === "wrapper") {
+      collectScormRoutes(node.children, routes);
+    } else if (node.type === "contentservice" && node.sourceDir) {
+      const dir = path.resolve(node.sourceDir);
+      if (existsSync(dir)) {
+        const entry = resolveScormEntry(dir, node.entry);
+        routes.set(node.slug, { dir, entry, node });
+      }
+    }
+  }
+  return routes;
+}
+
+/**
+ * Detecta el punto de entrada de un paquete SCORM 1.2 (ej. `scormdriver/indexAPI.html`
+ * o `index.html`) a partir de su `imsmanifest.xml`.
+ */
+function resolveScormEntry(scormDir: string, fallbackEntry: string): string {
+  const manifestPath = path.join(scormDir, "imsmanifest.xml");
+  if (existsSync(manifestPath)) {
+    const xml = readFileSync(manifestPath, "utf8");
+    const resourceTags = xml.matchAll(/<resource\b([^>]*)>/g);
+    let firstHref: string | undefined;
+
+    for (const match of resourceTags) {
+      const attrs = match[1];
+      const href = attrs.match(/\bhref="([^"]+)"/)?.[1];
+      if (!href) continue;
+      if (!firstHref) firstHref = href;
+      if (/adlcp:scormtype="sco"/i.test(attrs)) {
+        return href.replaceAll("\\", "/").replace(/^\/+/, "");
+      }
+    }
+
+    if (firstHref) {
+      return firstHref.replaceAll("\\", "/").replace(/^\/+/, "");
+    }
+  }
+  return fallbackEntry.replaceAll("\\", "/").replace(/^\/+/, "");
+}
+
+/**
+ * Genera el HTML de la interfaz de previsualización del curso.
  */
 function renderPreviewShell(
   metadata: Required<CourseMetadata>,
   nodes: CourseNode[],
   manifestXml: string,
+  scormRoutes: Map<string, ScormPreviewRoute>,
   liveReload: boolean
 ): string {
-  const sidebarHtml = renderSidebarNodes(nodes, { index: 0 });
+  const sidebarHtml = renderSidebarNodes(nodes, scormRoutes);
   const reloadScript = liveReload
     ? `<script>
         const evt = new EventSource('/__events');
@@ -122,6 +185,7 @@ function renderPreviewShell(
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       width: 100%;
       text-align: left;
       padding: 8px 10px;
@@ -140,6 +204,7 @@ function renderPreviewShell(
       font-weight: 600;
     }
     .tag {
+      flex-shrink: 0;
       font-size: 10px;
       text-transform: uppercase;
       padding: 2px 6px;
@@ -192,6 +257,29 @@ function renderPreviewShell(
     </section>
   </main>
   <script>
+    // Simulador local de la API SCORM 1.2 / 2004 para ejecutar SCOs dentro del preview
+    let scormStore = {};
+    window.API = {
+      LMSInitialize: () => "true",
+      LMSFinish: () => "true",
+      LMSGetValue: (key) => scormStore[key] ?? "",
+      LMSSetValue: (key, val) => { scormStore[key] = String(val); return "true"; },
+      LMSCommit: () => "true",
+      LMSGetLastError: () => "0",
+      LMSGetErrorString: () => "No error",
+      LMSGetDiagnostic: () => "",
+    };
+    window.API_1484_11 = {
+      Initialize: () => "true",
+      Terminate: () => "true",
+      GetValue: (key) => scormStore[key] ?? "",
+      SetValue: (key, val) => { scormStore[key] = String(val); return "true"; },
+      Commit: () => "true",
+      GetLastError: () => "0",
+      GetErrorString: () => "No error",
+      GetDiagnostic: () => "",
+    };
+
     const frame = document.getElementById('frame');
     const manifestView = document.getElementById('manifest-view');
     const btnContent = document.getElementById('btn-content');
@@ -200,6 +288,7 @@ function renderPreviewShell(
     function selectItem(btn, url) {
       document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
       btn.classList.add('active');
+      scormStore = {};
       showTab('content');
       frame.src = url;
     }
@@ -228,13 +317,10 @@ function renderPreviewShell(
 
 function renderSidebarNodes(
   nodes: CourseNode[],
-  state: { index: number }
+  scormRoutes: Map<string, ScormPreviewRoute>
 ): string {
   return nodes
     .map((node) => {
-      state.index += 1;
-      const itemId = state.index;
-
       if (node.type === "wrapper") {
         const splash = node.image
           ? `<img class="mod-splash" src="${escapeXml(
@@ -247,14 +333,14 @@ function renderSidebarNodes(
           <div class="module-group">
             <div class="mod-title">${escapeXml(node.title)}</div>
             ${splash}
-            ${renderSidebarNodes(node.children, state)}
+            ${renderSidebarNodes(node.children, scormRoutes)}
           </div>
         `;
       }
 
       if (node.type === "html") {
         const url = `/${node.slug}.html`;
-        return `<button class="nav-item" data-url="${escapeXml(url)}" onclick="selectItem(this, '${escapeXml(url)}')">
+        return `<button class="nav-item" data-url="${escapeXml(url)}" onclick="selectItem(this, this.dataset.url)">
           <span>${escapeXml(node.title)}</span>
           <span class="tag">HTML</span>
         </button>`;
@@ -262,16 +348,32 @@ function renderSidebarNodes(
 
       if (node.type === "quicklink") {
         const url = `data:text/html;charset=utf-8,${encodeURIComponent(
-          `<div style="font-family:sans-serif;padding:32px"><h2>QuickLink D2L: ${node.title}</h2><p>Tipo: <code>${node.linkType}</code> | OrgUnit: <code>${node.orgUnitId}</code></p></div>`
+          `<div style="font-family:system-ui,sans-serif;padding:32px;max-width:720px">
+            <h2>${escapeXml(node.title)}</h2>
+            <p><strong>Tipo:</strong> <code>${escapeXml(node.linkType)}</code> | <strong>OrgUnit:</strong> <code>${escapeXml(node.orgUnitId)}</code></p>
+            ${node.dateDue ? `<p><strong>Fecha límite:</strong> <code>${escapeXml(node.dateDue)}</code></p>` : ""}
+            ${node.description ? `<hr /><div style="margin-top:16px">${node.description}</div>` : ""}
+          </div>`
         )}`;
-        return `<button class="nav-item" data-url="${escapeXml(url)}" onclick="selectItem(this, '${escapeXml(url)}')">
+        return `<button class="nav-item" data-url="${escapeXml(url)}" onclick="selectItem(this, this.dataset.url)">
           <span>${escapeXml(node.title)}</span>
           <span class="tag">${escapeXml(node.linkType)}</span>
         </button>`;
       }
 
-      const csUrl = `/cs_topic_${itemId}.xml`;
-      return `<button class="nav-item" data-url="${escapeXml(csUrl)}" onclick="selectItem(this, '${escapeXml(csUrl)}')">
+      const route = scormRoutes.get(node.slug);
+      const scormUrl = route
+        ? `/__scorm/${encodeURIComponent(node.slug)}/${route.entry}`
+        : `data:text/html;charset=utf-8,${encodeURIComponent(
+            `<div style="font-family:system-ui,sans-serif;padding:32px;max-width:680px">
+              <h2>Paquete SCORM: ${escapeXml(node.title)}</h2>
+              <p><strong>Content ID:</strong> <code>${escapeXml(node.contentId)}</code></p>
+              <p><strong>Calificable:</strong> <code>${node.createGrade ? "Sí" : "No"}</code></p>
+              <p style="color:#6b7280">No se encontró un directorio local <code>sourceDir</code> para renderizar el contenido interactivo en el preview.</p>
+            </div>`
+          )}`;
+
+      return `<button class="nav-item" data-url="${escapeXml(scormUrl)}" onclick="selectItem(this, this.dataset.url)">
         <span>${escapeXml(node.title)}</span>
         <span class="tag">SCORM</span>
       </button>`;
@@ -290,6 +392,7 @@ export async function startPreviewServer(
 ): Promise<PreviewServer & { notifyReload: () => void }> {
   const port = options.port ?? 4321;
   const manifestXml = await Bun.file(buildResult.manifestPath).text();
+  const scormRoutes = collectScormRoutes(nodes);
   const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
 
@@ -323,6 +426,7 @@ export async function startPreviewServer(
           metadata,
           nodes,
           manifestXml,
+          scormRoutes,
           Boolean(options.liveReload)
         );
         return new Response(html, {
@@ -330,7 +434,28 @@ export async function startPreviewServer(
         });
       }
 
-      const relPath = url.pathname.replace(/^\/+/, "");
+      // Servir archivos descomprimidos de paquetes SCORM en /__scorm/<slug>/*
+      if (url.pathname.startsWith("/__scorm/")) {
+        const rest = url.pathname.slice("/__scorm/".length);
+        const slashIdx = rest.indexOf("/");
+        if (slashIdx !== -1) {
+          const slug = decodeURIComponent(rest.slice(0, slashIdx));
+          const relAsset = decodeURIComponent(rest.slice(slashIdx + 1));
+          const route = scormRoutes.get(slug);
+          if (route) {
+            const fullPath = path.resolve(route.dir, relAsset);
+            if (fullPath === route.dir || fullPath.startsWith(route.dir + path.sep)) {
+              const scormFile = Bun.file(fullPath);
+              if (await scormFile.exists()) {
+                return new Response(scormFile);
+              }
+            }
+          }
+        }
+        return new Response("Archivo SCORM no encontrado.", { status: 404 });
+      }
+
+      const relPath = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
       const filePath = path.join(buildResult.outDir, relPath);
       const file = Bun.file(filePath);
       if (await file.exists()) {

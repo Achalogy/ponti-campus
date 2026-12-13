@@ -81,13 +81,17 @@ describe("Helpers D2L (.quiz, .discussion, .dropbox, .topic), deduplicación y m
     })
       .asset("img/uno.png", sameBytes)
       .asset("img/dos.png", sameBytes)
-      .module("M1", (m) => m.page("p1", { title: "P1", content: "<p>1</p>" }));
+      .module("M1", (m) =>
+        m.page("p1", { title: "P1", content: '<img src="img/dos.png" />' })
+      );
 
     const result = await dedupCourse.build(dedupDir);
     const manifest = await Bun.file(result.manifestPath).text();
+    const pageHtml = await Bun.file(path.join(dedupDir, "p1.html")).text();
 
     expect(manifest).toContain('href="img/uno.png"');
     expect(manifest).not.toContain('href="img/dos.png"');
+    expect(pageHtml).toContain('src="img/uno.png"');
     expect(await Bun.file(path.join(dedupDir, "img/dos.png")).exists()).toBe(false);
     expect(validateTree([])).toEqual([]);
   });
@@ -106,9 +110,12 @@ describe("Helpers D2L (.quiz, .discussion, .dropbox, .topic), deduplicación y m
     expect(res.stats.quizzes).toBeGreaterThan(0);
     expect(res.stats.dropboxes).toBeGreaterThan(0);
     expect(res.stats.scorm).toBeGreaterThan(0);
+    expect(res.stats.assets).toBeGreaterThan(0);
 
     const script = await Bun.file(res.entryFile).text();
     expect(script).toContain('import { Course } from "@achadev/ponti-campus";');
+    expect(script).toContain(".asset(");
+    expect(script).toContain("20230302_104550.jpg");
     expect(script).toContain(".quiz(");
     expect(script).toContain(".dropbox(");
     expect(script).toContain(".scorm(");
