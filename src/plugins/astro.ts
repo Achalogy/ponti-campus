@@ -118,7 +118,8 @@ function collectAstroTargets(
       !node.sourceDir &&
       isAstroSource(node.sourcePath)
     ) {
-      acc.push({ kind: "scorm", node, routeSlug: `__scorm-${node.slug}` });
+      // Sin guion bajo inicial: Astro ignora archivos en src/pages/ que empiezan con `_`
+      acc.push({ kind: "scorm", node, routeSlug: `scorm-page-${node.slug}` });
     }
   }
   return acc;
