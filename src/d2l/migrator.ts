@@ -183,7 +183,16 @@ export async function fromD2LZip(
           const destRel = `./pages/${slug}.html`;
           if (srcHtml && existsSync(srcHtml)) {
             handledFiles.add(relHref);
-            await copyFile(srcHtml, path.join(pagesDir, `${slug}.html`));
+            // Reescribir rutas antiguas `/content/enforced/<curso>/<archivo>` a rutas relativas si el archivo existe en el ZIP
+            const rawHtml = await Bun.file(srcHtml).text();
+            const fixedHtml = rawHtml.replace(
+              /\/content\/enforced\/[^/"'\s]+\/([^"'\s<>]+)/gi,
+              (fullMatch, relAsset: string) => {
+                const decoded = decodeURIComponent(relAsset);
+                return existsSync(path.join(staging, decoded)) ? decoded : fullMatch;
+              }
+            );
+            await Bun.write(path.join(pagesDir, `${slug}.html`), fixedHtml);
           } else {
             await Bun.write(
               path.join(pagesDir, `${slug}.html`),

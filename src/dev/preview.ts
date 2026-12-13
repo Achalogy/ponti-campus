@@ -25,6 +25,13 @@ interface ScormPreviewRoute {
   node: ContentServiceNode;
 }
 
+interface ModulePreviewPage {
+  id: number;
+  title: string;
+  descriptionHtml: string;
+  children: Array<{ title: string; kind: string }>;
+}
+
 /**
  * Recolecta las rutas locales de paquetes SCORM (`sourceDir`) y detecta su archivo
  * HTML de entrada desde el `imsmanifest.xml` interno o `node.entry`.
@@ -76,6 +83,50 @@ function resolveScormEntry(scormDir: string, fallbackEntry: string): string {
 }
 
 /**
+ * Construye el HTML de la vista de un módulo o submódulo (título, descripción/imagen
+ * y listado de contenidos hijos), replicando la vista de módulo de Brightspace.
+ */
+function renderModuleOverviewHtml(
+  page: ModulePreviewPage,
+  language: string
+): string {
+  const childrenList =
+    page.children.length > 0
+      ? `<ul class="child-list">${page.children
+          .map(
+            (c) =>
+              `<li><span>${escapeXml(c.title)}</span><span class="tag">${escapeXml(c.kind)}</span></li>`
+          )
+          .join("")}</ul>`
+      : '<p class="empty">Este módulo no tiene contenidos hijos.</p>';
+
+  return `<!DOCTYPE html>
+<html lang="${escapeXml(language)}">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeXml(page.title)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1f2937; margin: 0; padding: 32px 40px; max-width: 920px; }
+    h1 { font-size: 24px; margin: 0 0 20px; color: #0f172a; }
+    .desc { margin-bottom: 28px; line-height: 1.6; }
+    .desc img { max-width: 100%; height: auto; border-radius: 8px; }
+    h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }
+    .child-list { list-style: none; padding: 0; margin: 12px 0 0; }
+    .child-list li { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
+    .tag { font-size: 10px; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; background: #eef2f7; color: #6b7280; }
+    .empty { color: #6b7280; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>${escapeXml(page.title)}</h1>
+  ${page.descriptionHtml ? `<div class="desc">${page.descriptionHtml}</div>` : ""}
+  <h2>Contenido del módulo</h2>
+  ${childrenList}
+</body>
+</html>`;
+}
+
+/**
  * Genera el HTML de la interfaz de previsualización del curso.
  */
 function renderPreviewShell(
@@ -83,9 +134,13 @@ function renderPreviewShell(
   nodes: CourseNode[],
   manifestXml: string,
   scormRoutes: Map<string, ScormPreviewRoute>,
+  modulePages: Map<number, ModulePreviewPage>,
   liveReload: boolean
 ): string {
-  const sidebarHtml = renderSidebarNodes(nodes, scormRoutes);
+  const sidebarHtml = renderSidebarNodes(nodes, scormRoutes, modulePages, {
+    modId: 0,
+    depth: 0,
+  });
   const reloadScript = liveReload
     ? `<script>
         const evt = new EventSource('/__events');
@@ -169,17 +224,18 @@ function renderPreviewShell(
       overflow-y: auto;
       padding: 16px;
     }
-    .mod-title {
-      font-weight: 600;
-      font-size: 14px;
-      margin: 12px 0 6px;
-      color: var(--text);
+    .module-group {
+      margin-top: 8px;
     }
-    .mod-splash {
-      width: 100%;
-      border-radius: 6px;
-      margin-bottom: 8px;
-      border: 1px solid var(--border);
+    .module-children {
+      padding-left: 12px;
+      border-left: 2px solid #eef2f7;
+      margin-left: 6px;
+    }
+    .mod-btn {
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
     }
     .nav-item {
       display: flex;
@@ -317,23 +373,61 @@ function renderPreviewShell(
 
 function renderSidebarNodes(
   nodes: CourseNode[],
-  scormRoutes: Map<string, ScormPreviewRoute>
+  scormRoutes: Map<string, ScormPreviewRoute>,
+  modulePages: Map<number, ModulePreviewPage>,
+  state: { modId: number; depth: number }
 ): string {
   return nodes
     .map((node) => {
       if (node.type === "wrapper") {
-        const splash = node.image
-          ? `<img class="mod-splash" src="${escapeXml(
-              node.image.src.startsWith("http")
-                ? node.image.src
-                : `/${path.basename(node.image.src)}`
-            )}" alt="${escapeXml(node.image.alt)}" />`
-          : "";
+        state.modId += 1;
+        const currentModId = state.modId;
+        const descHtml =
+          node.descriptionHtml ??
+          (node.image
+            ? `<center><img src="${escapeXml(
+                node.image.src.startsWith("http")
+                  ? node.image.src
+                  : `/${path.basename(node.image.src)}`
+              )}" alt="${escapeXml(node.image.alt)}"${
+                node.image.style ? ` style="${escapeXml(node.image.style)}"` : ""
+              } /></center>`
+            : "");
+
+        modulePages.set(currentModId, {
+          id: currentModId,
+          title: node.title,
+          descriptionHtml: descHtml,
+          children: node.children.map((c) => ({
+            title: c.title,
+            kind:
+              c.type === "wrapper"
+                ? "Módulo"
+                : c.type === "html"
+                  ? "HTML"
+                  : c.type === "contentservice"
+                    ? "SCORM"
+                    : c.linkType,
+          })),
+        });
+
+        const modUrl = `/__module/${currentModId}`;
+        const childrenHtml = renderSidebarNodes(
+          node.children,
+          scormRoutes,
+          modulePages,
+          { modId: state.modId, depth: state.depth + 1 }
+        );
+        // Sincronizar contador de módulos tras recursión
+        state.modId = modulePages.size;
+
         return `
           <div class="module-group">
-            <div class="mod-title">${escapeXml(node.title)}</div>
-            ${splash}
-            ${renderSidebarNodes(node.children, scormRoutes)}
+            <button class="nav-item mod-btn" data-url="${modUrl}" onclick="selectItem(this, this.dataset.url)">
+              <span>${escapeXml(node.title)}</span>
+              <span class="tag">${state.depth === 0 ? "Módulo" : "Tema"}</span>
+            </button>
+            ${childrenHtml ? `<div class="module-children">${childrenHtml}</div>` : ""}
           </div>
         `;
       }
@@ -393,6 +487,15 @@ export async function startPreviewServer(
   const port = options.port ?? 4321;
   const manifestXml = await Bun.file(buildResult.manifestPath).text();
   const scormRoutes = collectScormRoutes(nodes);
+  const modulePages = new Map<number, ModulePreviewPage>();
+  const shellHtml = renderPreviewShell(
+    metadata,
+    nodes,
+    manifestXml,
+    scormRoutes,
+    modulePages,
+    Boolean(options.liveReload)
+  );
   const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
 
@@ -422,16 +525,22 @@ export async function startPreviewServer(
       }
 
       if (url.pathname === "/" || url.pathname === "/index.html") {
-        const html = renderPreviewShell(
-          metadata,
-          nodes,
-          manifestXml,
-          scormRoutes,
-          Boolean(options.liveReload)
-        );
-        return new Response(html, {
+        return new Response(shellHtml, {
           headers: { "Content-Type": "text/html; charset=utf-8" },
         });
+      }
+
+      // Servir la vista de módulo o submódulo (imagen splash, descripción y contenido)
+      const modMatch = url.pathname.match(/^\/__module\/(\d+)$/);
+      if (modMatch) {
+        const modPage = modulePages.get(Number(modMatch[1]));
+        if (modPage) {
+          return new Response(
+            renderModuleOverviewHtml(modPage, metadata.language),
+            { headers: { "Content-Type": "text/html; charset=utf-8" } }
+          );
+        }
+        return new Response("Módulo no encontrado.", { status: 404 });
       }
 
       // Servir archivos descomprimidos de paquetes SCORM en /__scorm/<slug>/*
@@ -453,6 +562,22 @@ export async function startPreviewServer(
           }
         }
         return new Response("Archivo SCORM no encontrado.", { status: 404 });
+      }
+
+      // Resolver rutas de Brightspace `/content/enforced/<curso>/<archivo>` contra outDir
+      const enforcedMatch = url.pathname.match(/^\/content\/enforced\/[^/]+\/(.+)$/i);
+      if (enforcedMatch) {
+        const enforcedRel = decodeURIComponent(enforcedMatch[1]);
+        const enforcedCandidates = [
+          path.join(buildResult.outDir, enforcedRel),
+          path.join(buildResult.outDir, "shared", enforcedRel),
+        ];
+        for (const candidate of enforcedCandidates) {
+          const file = Bun.file(candidate);
+          if (await file.exists()) {
+            return new Response(file);
+          }
+        }
       }
 
       const relPath = decodeURIComponent(url.pathname.replace(/^\/+/, ""));

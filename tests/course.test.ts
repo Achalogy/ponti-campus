@@ -168,14 +168,16 @@ describe("Course & Module (patrón Elysia)", () => {
       title: "Preview Test",
       keyword: "037334_2610_9999",
       manifestId: "D2L_9999",
-    }).module("Módulo 1", (mod) =>
-      mod
-        .page("hola", { title: "Hola", content: "<h1>Hola Preview</h1>" })
-        .scorm("normalizacion", {
-          title: "Normalización",
-          sourceDir: scormSrc,
-        })
-    );
+    })
+      .asset("foto.jpg", new Uint8Array([255, 216, 255]))
+      .module("Módulo 1", (mod) =>
+        mod
+          .page("hola", { title: "Hola", content: "<h1>Hola Preview</h1>" })
+          .scorm("normalizacion", {
+            title: "Normalización",
+            sourceDir: scormSrc,
+          })
+      );
 
     const server = await curso.listen(0, { outDir });
     if (!("url" in server)) {
@@ -199,6 +201,15 @@ describe("Course & Module (patrón Elysia)", () => {
       );
       expect(scormRes.status).toBe(200);
       expect(await scormRes.text()).toContain("SCORM Interactivo");
+
+      const enforcedRes = await fetch(
+        `${server.url}/content/enforced/263311-037326_2510_2418/foto.jpg`
+      );
+      expect(enforcedRes.status).toBe(200);
+
+      const modRes = await fetch(`${server.url}/__module/1`);
+      expect(modRes.status).toBe(200);
+      expect(await modRes.text()).toContain("Módulo 1");
     } finally {
       server.stop();
     }

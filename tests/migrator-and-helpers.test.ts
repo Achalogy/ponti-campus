@@ -116,6 +116,11 @@ describe("Helpers D2L (.quiz, .discussion, .dropbox, .topic), deduplicación y m
     expect(script).toContain('import { Course } from "@achadev/ponti-campus";');
     expect(script).toContain(".asset(");
     expect(script).toContain("20230302_104550.jpg");
+
+    const presHtml = await Bun.file(
+      path.join(migratedDir, "pages/presentacion-de-la-asignatura.html")
+    ).text();
+    expect(presHtml).toContain('src="20230302_104550.jpg"');
     expect(script).toContain(".quiz(");
     expect(script).toContain(".dropbox(");
     expect(script).toContain(".scorm(");
