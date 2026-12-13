@@ -1,6 +1,6 @@
 {
   "name": "@achadev/ponti-campus",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Constructor fluido de cursos compatibles con Brightspace (D2L) y SCORM 1.2",
   "license": "MIT",
   "type": "module",

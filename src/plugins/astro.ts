@@ -1,8 +1,15 @@
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { Course } from "../core/Course";
-import type { CourseNode, HtmlNode, StaticAsset } from "../core/types";
+import type {
+  ContentServiceNode,
+  CourseNode,
+  HtmlNode,
+  StaticAsset,
+} from "../core/types";
+import { SCORM_12_DRIVER_JS } from "../scorm/driver";
 
 const TEXT_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".xml", ".svg"]);
 
@@ -29,7 +36,8 @@ export function rewriteAstroPaths(content: string, keyword: string): string {
 
 /**
  * Plugin para compilar páginas `.astro` y `.md` declaradas en `.page(..., { source })`
- * o proyectos Astro existentes, reescribiendo `/_astro` hacia `/Content/enforced/${keyword}`.
+ * o actividades `.scorm(..., { source })`, y proyectos Astro existentes,
+ * reescribiendo `/_astro` hacia `/Content/enforced/${keyword}`.
  */
 export function astroPlugin(options: AstroPluginOptions = {}) {
   return <TContext extends Record<string, unknown>, TSlugs extends string>(
@@ -42,11 +50,11 @@ export function astroPlugin(options: AstroPluginOptions = {}) {
     return app
       .decorate("astroDistDir", distDir)
       .onBeforeBuild(async (ctx) => {
-        // 1. Compilar páginas `.astro` sueltas declaradas con `.page(..., { source: "...astro" })`
-        const astroNodes = collectAstroNodes(ctx.nodes);
-        if (astroNodes.length > 0) {
-          await compileStandaloneAstroPages(
-            astroNodes,
+        // 1. Compilar páginas `.astro`/`.md` y actividades `.scorm({ source })`
+        const astroTargets = collectAstroTargets(ctx.nodes);
+        if (astroTargets.length > 0) {
+          await compileStandaloneAstroTargets(
+            astroTargets,
             ctx.assets,
             ctx.metadata.keyword,
             sharedTargetDir,
@@ -84,23 +92,40 @@ export function astroPlugin(options: AstroPluginOptions = {}) {
   };
 }
 
-function collectAstroNodes(nodes: CourseNode[], acc: HtmlNode[] = []): HtmlNode[] {
+type AstroTarget =
+  | { kind: "html"; node: HtmlNode; routeSlug: string }
+  | { kind: "scorm"; node: ContentServiceNode; routeSlug: string };
+
+function isAstroSource(sourcePath?: string): boolean {
+  return Boolean(sourcePath?.endsWith(".astro") || sourcePath?.endsWith(".md"));
+}
+
+function collectAstroTargets(
+  nodes: CourseNode[],
+  acc: AstroTarget[] = []
+): AstroTarget[] {
   for (const node of nodes) {
     if (node.type === "wrapper") {
-      collectAstroNodes(node.children, acc);
+      collectAstroTargets(node.children, acc);
     } else if (
       node.type === "html" &&
       node.content === undefined &&
-      (node.sourcePath?.endsWith(".astro") || node.sourcePath?.endsWith(".md"))
+      isAstroSource(node.sourcePath)
     ) {
-      acc.push(node);
+      acc.push({ kind: "html", node, routeSlug: node.slug });
+    } else if (
+      node.type === "contentservice" &&
+      !node.sourceDir &&
+      isAstroSource(node.sourcePath)
+    ) {
+      acc.push({ kind: "scorm", node, routeSlug: `__scorm-${node.slug}` });
     }
   }
   return acc;
 }
 
-async function compileStandaloneAstroPages(
-  nodes: HtmlNode[],
+async function compileStandaloneAstroTargets(
+  targets: AstroTarget[],
   assets: StaticAsset[],
   keyword: string,
   sharedTargetDir: string,
@@ -143,39 +168,81 @@ export default defineConfig({
     await mkdir(pagesDir, { recursive: true });
     await Bun.write(path.join(stagingDir, "astro.config.mjs"), astroConfig);
 
-    for (const node of nodes) {
-      const src = path.resolve(node.sourcePath!);
+    for (const target of targets) {
+      const src = path.resolve(target.node.sourcePath!);
       if (!existsSync(src)) {
-        throw new Error(`No se encontró el archivo fuente para "${node.slug}": ${src}`);
+        throw new Error(
+          `No se encontró el archivo fuente para "${target.node.slug}": ${src}`
+        );
       }
       const ext = path.extname(src);
-      await copyFile(src, path.join(pagesDir, `${node.slug}${ext}`));
+      await copyFile(src, path.join(pagesDir, `${target.routeSlug}${ext}`));
     }
 
     await runAstroBuild(stagingDir);
 
     const outDist = path.join(stagingDir, "dist");
-    for (const node of nodes) {
+    const astroAssetsDir = path.join(outDist, "_astro");
+    let hasHtmlTargets = false;
+
+    for (const target of targets) {
       const htmlPath =
-        node.slug === "index"
+        target.routeSlug === "index"
           ? path.join(outDist, "index.html")
-          : path.join(outDist, node.slug, "index.html");
+          : path.join(outDist, target.routeSlug, "index.html");
 
       if (!existsSync(htmlPath)) {
-        throw new Error(`Astro no generó salida HTML esperada para "${node.slug}" en ${htmlPath}`);
+        throw new Error(
+          `Astro no generó salida HTML esperada para "${target.node.slug}" en ${htmlPath}`
+        );
       }
 
       const raw = await Bun.file(htmlPath).text();
-      node.content = rewriteAstroPaths(raw, keyword);
+
+      if (target.kind === "html") {
+        hasHtmlTargets = true;
+        target.node.content = rewriteAstroPaths(raw, keyword);
+      } else {
+        const scormOutDir = path.join(
+          os.tmpdir(),
+          "ponti-scorm-astro",
+          `${keyword}-${target.node.slug}`
+        );
+        await rm(scormOutDir, { recursive: true, force: true });
+        await mkdir(scormOutDir, { recursive: true });
+
+        const withDriver = injectScormDriverTag(raw.replaceAll("/_astro", "./_astro"));
+        await Bun.write(path.join(scormOutDir, "index.html"), withDriver);
+        await Bun.write(path.join(scormOutDir, "scormdriver.js"), SCORM_12_DRIVER_JS);
+
+        if (existsSync(astroAssetsDir)) {
+          await cp(astroAssetsDir, path.join(scormOutDir, "_astro"), {
+            recursive: true,
+          });
+        }
+
+        target.node.sourceDir = scormOutDir;
+        target.node.entry = "index.html";
+      }
     }
 
-    const astroAssetsDir = path.join(outDist, "_astro");
-    if (existsSync(astroAssetsDir)) {
+    if (hasHtmlTargets && existsSync(astroAssetsDir)) {
       await collectAstroAssets(astroAssetsDir, sharedTargetDir, assets, keyword);
     }
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
   }
+}
+
+function injectScormDriverTag(html: string): string {
+  if (html.includes("scormdriver.js")) {
+    return html;
+  }
+  const tag = '<script src="./scormdriver.js"></script>';
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n  ${tag}`);
+  }
+  return `${tag}\n${html}`;
 }
 
 async function runAstroBuild(rootDir: string): Promise<void> {

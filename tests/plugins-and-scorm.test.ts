@@ -236,4 +236,60 @@ const titulo = "Hola desde Astro literal";
     expect(scormXml).toContain('adlcp:scormtype="sco"');
     expect(SCORM_12_DRIVER_JS).toContain("LMSInitialize");
   });
+
+  test("astroPlugin compila .scorm({ source: '...astro' }) con Tailwind y scormdriver.js", async () => {
+    const astroScorm = path.join(TMP, "actividad-scorm.astro");
+    const outDir = path.join(TMP, "astro-scorm-out");
+    await mkdir(TMP, { recursive: true });
+    await Bun.write(
+      astroScorm,
+      `<html>
+  <head><meta charset="UTF-8" /></head>
+  <body class="p-6 bg-slate-50">
+    <h1 class="text-xl font-bold">Actividad SCORM en Astro</h1>
+  </body>
+</html>
+<style is:global>
+  @import "tailwindcss";
+</style>
+`
+    );
+
+    const curso = new Course({
+      title: "Curso SCORM Astro",
+      keyword: "037334_2610_7007",
+      manifestId: "D2L_7007",
+    })
+      .use(astroPlugin())
+      .module("Módulo 1", (mod) =>
+        mod.scorm("taller-astro", {
+          title: "Taller Astro SCORM",
+          contentId: "uuid-astro-scorm-1",
+          source: astroScorm,
+          createGrade: true,
+        })
+      );
+
+    await curso.build(outDir);
+
+    const scormZip = path.join(
+      outDir,
+      "contentservice_objects/uuid-astro-scorm-1_latest.zip"
+    );
+    expect(await Bun.file(scormZip).exists()).toBe(true);
+
+    const proc = Bun.spawn(["unzip", "-Z1", scormZip], { stdout: "pipe" });
+    const entries = (await new Response(proc.stdout).text()).trim().split("\n");
+    expect(entries).toContain("imsmanifest.xml");
+    expect(entries).toContain("index.html");
+    expect(entries).toContain("scormdriver.js");
+
+    const htmlProc = Bun.spawn(["unzip", "-p", scormZip, "index.html"], {
+      stdout: "pipe",
+    });
+    const html = await new Response(htmlProc.stdout).text();
+    expect(html).toContain("Actividad SCORM en Astro");
+    expect(html).toContain("./scormdriver.js");
+    expect(html).toContain(".bg-slate-50");
+  });
 });

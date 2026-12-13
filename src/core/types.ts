@@ -47,6 +47,8 @@ export interface ScormOptions {
   title: string;
   /** Directorio que contiene el contenido SCORM o el HTML de entrada. */
   sourceDir?: string;
+  /** Ruta a un archivo `.astro` o `.md` para compilarlo como paquete SCORM 1.2 con `astroPlugin`. */
+  source?: string;
   /** Archivo HTML de entrada relativo a sourceDir (por defecto: index.html). */
   entry?: string;
   contentId?: string;
@@ -93,6 +95,7 @@ export interface ContentServiceNode {
   title: string;
   contentId: string;
   sourceDir?: string;
+  sourcePath?: string;
   entry: string;
   createGrade: boolean;
   recommendedPlayer: number;

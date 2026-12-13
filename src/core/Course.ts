@@ -179,6 +179,7 @@ export class Course<
       title: options.title,
       contentId: options.contentId ?? crypto.randomUUID(),
       sourceDir: options.sourceDir,
+      sourcePath: options.source,
       entry: options.entry ?? "index.html",
       createGrade: options.createGrade ?? false,
       recommendedPlayer: options.recommendedPlayer ?? 1,
