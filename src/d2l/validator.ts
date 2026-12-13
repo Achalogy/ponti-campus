@@ -1,10 +1,39 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { CourseNode } from "../core/types";
 
 export interface ValidationIssue {
   level: "error" | "warning";
   code: string;
   message: string;
+}
+
+/**
+ * Verifica el árbol del curso en busca de slugs repetidos entre páginas HTML.
+ */
+export function validateTree(nodes: CourseNode[]): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const seenHtmlSlugs = new Set<string>();
+
+  const walk = (items: CourseNode[]) => {
+    for (const node of items) {
+      if (node.type === "wrapper") {
+        walk(node.children);
+      } else if (node.type === "html") {
+        if (seenHtmlSlugs.has(node.slug)) {
+          issues.push({
+            level: "error",
+            code: "DUPLICATE_SLUG",
+            message: `El slug de página "${node.slug}" está duplicado en el curso.`,
+          });
+        }
+        seenHtmlSlugs.add(node.slug);
+      }
+    }
+  };
+
+  walk(nodes);
+  return issues;
 }
 
 /**

@@ -26,10 +26,21 @@ export interface PageOptions {
 
 export interface QuickLinkOptions {
   title: string;
-  type: "dropbox" | "discussion" | "custom";
+  type: "dropbox" | "discussion" | "quiz" | "custom";
   orgUnitId: string;
   rCode?: string;
   href?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  dateDue?: string;
+  description?: string;
+}
+
+export interface TopicOptions {
+  /** Texto o HTML introductorio que aparece en la descripción del tema. */
+  intro?: string;
+  /** Imagen separadora al final de la descripción del tema. */
+  separator?: ModuleImage;
 }
 
 export interface ScormOptions {
@@ -66,10 +77,14 @@ export interface QuickLinkNode {
   type: "quicklink";
   slug: string;
   title: string;
-  linkType: "dropbox" | "discussion" | "custom";
+  linkType: "dropbox" | "discussion" | "quiz" | "custom";
   orgUnitId: string;
   rCode?: string;
   href?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  dateDue?: string;
+  description?: string;
 }
 
 export interface ContentServiceNode {

@@ -11,7 +11,7 @@ import type {
 } from "../core/types";
 import { ScormBuilder } from "../scorm/ScormBuilder";
 import { ManifestBuilder } from "./ManifestBuilder";
-import { validatePackage } from "./validator";
+import { validatePackage, validateTree } from "./validator";
 import { escapeXml } from "./xml";
 
 /**
@@ -28,15 +28,22 @@ export async function buildAndPackage<TContext extends Record<string, unknown>>(
     await hook(ctx);
   }
 
-  // 2. Preparar directorio de salida limpio
+  // 2. Validar árbol del curso (detección de slugs repetidos)
+  const treeErrors = validateTree(ctx.nodes).filter((i) => i.level === "error");
+  if (treeErrors.length > 0) {
+    const summary = treeErrors.map((e) => `[${e.code}] ${e.message}`).join("\n");
+    throw new Error(`Validación del árbol del curso fallida:\n${summary}`);
+  }
+
+  // 3. Preparar directorio de salida limpio
   await rm(ctx.outDir, { recursive: true, force: true });
   await mkdir(ctx.outDir, { recursive: true });
 
-  // 3. Materializar páginas HTML y descriptores ContentService del árbol
+  // 4. Materializar páginas HTML y descriptores ContentService del árbol
   await materializeNodes(ctx.nodes, ctx.outDir, { itemCounter: 0 });
 
-  // 4. Transformar y escribir assets estáticos
-  const processedAssets: StaticAsset[] = [];
+  // 5. Transformar, deduplicar por hash SHA-256 y escribir assets estáticos
+  const transformedAssets: StaticAsset[] = [];
   for (let asset of ctx.assets) {
     for (const hook of hooks.transformAsset) {
       const transformed = await hook(asset, ctx);
@@ -44,8 +51,15 @@ export async function buildAndPackage<TContext extends Record<string, unknown>>(
         asset = transformed;
       }
     }
-    processedAssets.push(asset);
+    transformedAssets.push(asset);
+  }
 
+  const { uniqueAssets: processedAssets, aliasMap } = await deduplicateAssets(transformedAssets);
+  if (aliasMap.size > 0) {
+    remapNodeImageAliases(ctx.nodes, aliasMap);
+  }
+
+  for (const asset of processedAssets) {
     const dest = path.join(ctx.outDir, asset.targetPath);
     await mkdir(path.dirname(dest), { recursive: true });
 
@@ -198,5 +212,78 @@ async function writeContentServiceNode(
       title: node.title,
       entryHref: node.entry,
     });
+  }
+}
+
+async function deduplicateAssets(assets: StaticAsset[]): Promise<{
+  uniqueAssets: StaticAsset[];
+  aliasMap: Map<string, string>;
+}> {
+  const seenTargets = new Set<string>();
+  const hashToTarget = new Map<string, string>();
+  const aliasMap = new Map<string, string>();
+  const uniqueAssets: StaticAsset[] = [];
+
+  for (const asset of assets) {
+    if (seenTargets.has(asset.targetPath)) {
+      continue;
+    }
+
+    const bytes = await readAssetBytes(asset);
+    if (bytes) {
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update(bytes);
+      const hash = hasher.digest("hex");
+      const existingTarget = hashToTarget.get(hash);
+
+      if (existingTarget && (asset.materialType ?? "content") === "content") {
+        aliasMap.set(asset.targetPath, existingTarget);
+        continue;
+      }
+      hashToTarget.set(hash, asset.targetPath);
+    }
+
+    seenTargets.add(asset.targetPath);
+    uniqueAssets.push(asset);
+  }
+
+  return { uniqueAssets, aliasMap };
+}
+
+async function readAssetBytes(asset: StaticAsset): Promise<Uint8Array | null> {
+  if (asset.content !== undefined) {
+    return typeof asset.content === "string"
+      ? new TextEncoder().encode(asset.content)
+      : asset.content;
+  }
+  if (asset.sourcePath) {
+    const file = Bun.file(asset.sourcePath);
+    if (await file.exists()) {
+      return new Uint8Array(await file.arrayBuffer());
+    }
+  }
+  return null;
+}
+
+function remapNodeImageAliases(
+  nodes: CourseNode[],
+  aliasMap: Map<string, string>
+): void {
+  for (const node of nodes) {
+    if (node.type === "wrapper") {
+      if (node.image?.src) {
+        const base = path.basename(node.image.src);
+        const canonical = aliasMap.get(base) ?? aliasMap.get(node.image.src);
+        if (canonical) {
+          node.image.src = canonical;
+        }
+      }
+      if (node.descriptionHtml) {
+        for (const [dup, canonical] of aliasMap.entries()) {
+          node.descriptionHtml = node.descriptionHtml.replaceAll(dup, canonical);
+        }
+      }
+      remapNodeImageAliases(node.children, aliasMap);
+    }
   }
 }

@@ -123,7 +123,7 @@ export class Course<
     return this as unknown as Course<TContext, TSlugs | TSlug>;
   }
 
-  /** Agrega un enlace rápido interno de D2L (Buzón, Foro o personalizado) en la raíz. */
+  /** Agrega un enlace rápido interno de D2L (Buzón, Foro, Quiz o personalizado) en la raíz. */
   quicklink<TSlug extends string>(
     slug: TSlug,
     options: QuickLinkOptions
@@ -136,8 +136,36 @@ export class Course<
       orgUnitId: options.orgUnitId,
       rCode: options.rCode,
       href: options.href,
+      dateStart: options.dateStart,
+      dateEnd: options.dateEnd,
+      dateDue: options.dateDue,
+      description: options.description,
     });
     return this as unknown as Course<TContext, TSlugs | TSlug>;
+  }
+
+  /** Agrega un cuestionario o autoevaluación de D2L (`D2L.LE.Quizzing.Quiz`) en la raíz. */
+  quiz<TSlug extends string>(
+    slug: TSlug,
+    options: Omit<QuickLinkOptions, "type">
+  ): Course<TContext, TSlugs | TSlug> {
+    return this.quicklink(slug, { ...options, type: "quiz" });
+  }
+
+  /** Agrega un foro de discusión de D2L (`D2L.LE.Discussions.DiscussionTopic`) en la raíz. */
+  discussion<TSlug extends string>(
+    slug: TSlug,
+    options: Omit<QuickLinkOptions, "type">
+  ): Course<TContext, TSlugs | TSlug> {
+    return this.quicklink(slug, { ...options, type: "discussion" });
+  }
+
+  /** Agrega un buzón de entrega de D2L (`D2L.LE.Dropbox.Dropbox`) en la raíz. */
+  dropbox<TSlug extends string>(
+    slug: TSlug,
+    options: Omit<QuickLinkOptions, "type">
+  ): Course<TContext, TSlugs | TSlug> {
+    return this.quicklink(slug, { ...options, type: "dropbox" });
   }
 
   /** Agrega una actividad SCORM 1.2 / D2L Content Service en la raíz. */

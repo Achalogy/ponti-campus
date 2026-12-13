@@ -195,15 +195,26 @@ export class ManifestBuilder {
       href,
     });
 
-    const resourceTypeKey =
-      node.linkType === "dropbox"
-        ? ' resource_type_key="D2L.LE.Dropbox.Dropbox"'
-        : node.linkType === "discussion"
-          ? ' resource_type_key="D2L.LE.Discussions.DiscussionTopic"'
-          : "";
+    const resourceTypeKeyMap: Record<QuickLinkNode["linkType"], string> = {
+      dropbox: ' resource_type_key="D2L.LE.Dropbox.Dropbox"',
+      discussion: ' resource_type_key="D2L.LE.Discussions.DiscussionTopic"',
+      quiz: ' resource_type_key="D2L.LE.Quizzing.Quiz"',
+      custom: "",
+    };
+    const resourceTypeKey = resourceTypeKeyMap[node.linkType];
+
+    const dateAttrs = [
+      node.dateStart ? ` date_start="${escapeXml(node.dateStart)}"` : "",
+      node.dateEnd ? ` date_end="${escapeXml(node.dateEnd)}"` : "",
+      node.dateDue ? ` date_due="${escapeXml(node.dateDue)}"` : "",
+    ].join("");
+
+    const description = node.description
+      ? encodeDescriptionHtml(node.description)
+      : "";
 
     return [
-      `${pad}<item identifier="${identifier}" identifierref="${resourceId}"${resourceTypeKey} d2l_2p0:id="${d2lId}" description="">`,
+      `${pad}<item identifier="${identifier}" identifierref="${resourceId}"${resourceTypeKey}${dateAttrs} d2l_2p0:id="${d2lId}" description="${description}">`,
       `${pad}  <title>${escapeXml(node.title)}</title>`,
       `${pad}</item>`,
     ].join("\n");
