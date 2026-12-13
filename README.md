@@ -1,11 +1,11 @@
-# @ponti/course
+# @achadev/ponti-campus
 
 Librería en **Bun + TypeScript** para construir, previsualizar y empaquetar cursos compatibles con **Brightspace (D2L)** y **SCORM 1.2** mediante una API fluida y composable.
 
 ## Instalación
 
 ```bash
-bun add @ponti/course
+bun add @achadev/ponti-campus
 ```
 
 Si vas a compilar páginas `.astro` / `.md` con Tailwind CSS:
@@ -17,8 +17,8 @@ bun add -d astro tailwindcss @tailwindcss/vite
 ## Uso rápido
 
 ```ts
-import { Course, Module } from "@ponti/course";
-import { astroPlugin } from "@ponti/course/astro";
+import { Course, Module } from "@achadev/ponti-campus";
+import { astroPlugin } from "@achadev/ponti-campus/astro";
 
 const moduloBienvenida = new Module("Presentación")
   .page("presentacion", {
