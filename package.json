@@ -1,0 +1,64 @@
+{
+  "name": "@ponti/course",
+  "version": "0.1.0",
+  "description": "Constructor fluido de cursos compatibles con Brightspace (D2L) y SCORM 1.2",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    ".build",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./.build/index.js",
+  "types": "./.build/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./.build/index.d.ts",
+      "default": "./.build/index.js"
+    },
+    "./astro": {
+      "types": "./.build/plugins/astro.d.ts",
+      "default": "./.build/plugins/astro.js"
+    },
+    "./assets": {
+      "types": "./.build/plugins/assets.d.ts",
+      "default": "./.build/plugins/assets.js"
+    },
+    "./scorm": {
+      "types": "./.build/scorm/ScormBuilder.d.ts",
+      "default": "./.build/scorm/ScormBuilder.js"
+    }
+  },
+  "scripts": {
+    "build": "bun build src/index.ts src/plugins/astro.ts src/plugins/assets.ts src/scorm/ScormBuilder.ts --outdir .build --target bun --splitting && bunx tsc -p tsconfig.build.json",
+    "dev": "bun --watch examples/demo-curso.ts",
+    "prepublishOnly": "bun run build && bun run typecheck && bun test",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "peerDependencies": {
+    "astro": ">=5.0.0",
+    "tailwindcss": ">=4.0.0",
+    "@tailwindcss/vite": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "astro": {
+      "optional": true
+    },
+    "tailwindcss": {
+      "optional": true
+    },
+    "@tailwindcss/vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/bun": "^1.4.5",
+    "astro": "^7.5.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2"
+  }
+}

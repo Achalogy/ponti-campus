@@ -1,0 +1,202 @@
+import { copyFile, mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import type {
+  BuildContext,
+  ContentServiceNode,
+  CourseHooks,
+  CourseNode,
+  HtmlNode,
+  PackageResult,
+  StaticAsset,
+} from "../core/types";
+import { ScormBuilder } from "../scorm/ScormBuilder";
+import { ManifestBuilder } from "./ManifestBuilder";
+import { validatePackage } from "./validator";
+import { escapeXml } from "./xml";
+
+/**
+ * Materializa el árbol del curso, los assets estáticos y `imsmanifest.xml` en `ctx.outDir`,
+ * ejecuta los hooks de ciclo de vida y validación, y opcionalmente genera un ZIP para Brightspace.
+ */
+export async function buildAndPackage<TContext extends Record<string, unknown>>(
+  ctx: BuildContext<TContext>,
+  hooks: CourseHooks<TContext>,
+  zipPath?: string
+): Promise<PackageResult> {
+  // 1. Ejecutar hooks onBeforeBuild
+  for (const hook of hooks.beforeBuild) {
+    await hook(ctx);
+  }
+
+  // 2. Preparar directorio de salida limpio
+  await rm(ctx.outDir, { recursive: true, force: true });
+  await mkdir(ctx.outDir, { recursive: true });
+
+  // 3. Materializar páginas HTML y descriptores ContentService del árbol
+  await materializeNodes(ctx.nodes, ctx.outDir, { itemCounter: 0 });
+
+  // 4. Transformar y escribir assets estáticos
+  const processedAssets: StaticAsset[] = [];
+  for (let asset of ctx.assets) {
+    for (const hook of hooks.transformAsset) {
+      const transformed = await hook(asset, ctx);
+      if (transformed) {
+        asset = transformed;
+      }
+    }
+    processedAssets.push(asset);
+
+    const dest = path.join(ctx.outDir, asset.targetPath);
+    await mkdir(path.dirname(dest), { recursive: true });
+
+    if (asset.content !== undefined) {
+      await Bun.write(dest, asset.content);
+    } else if (asset.sourcePath) {
+      await copyFile(asset.sourcePath, dest);
+    }
+  }
+
+  // 5. Construir imsmanifest.xml
+  const builder = new ManifestBuilder();
+  const manifest = builder.build(ctx.metadata, ctx.nodes, processedAssets);
+  let manifestXml = manifest.xml;
+
+  for (const hook of hooks.manifestReady) {
+    const updated = await hook(manifestXml, ctx);
+    if (typeof updated === "string") {
+      manifestXml = updated;
+    }
+  }
+
+  const manifestPath = path.join(ctx.outDir, "imsmanifest.xml");
+  await Bun.write(manifestPath, manifestXml);
+
+  // 6. Validar integridad del paquete
+  const issues = validatePackage(manifestXml, ctx.outDir);
+  const errors = issues.filter((i) => i.level === "error");
+  if (errors.length > 0) {
+    const summary = errors.map((e) => `[${e.code}] ${e.message}`).join("\n");
+    throw new Error(`Validación del paquete D2L fallida:\n${summary}`);
+  }
+
+  // 7. Crear ZIP con imsmanifest.xml en la raíz exacta
+  const resolvedZipPath = zipPath
+    ? path.resolve(zipPath)
+    : path.resolve(`${ctx.outDir}.zip`);
+
+  if (zipPath) {
+    await mkdir(path.dirname(resolvedZipPath), { recursive: true });
+    await rm(resolvedZipPath, { force: true });
+
+    const proc = Bun.spawn(["zip", "-r", "-q", resolvedZipPath, "."], {
+      cwd: path.resolve(ctx.outDir),
+      stderr: "pipe",
+    });
+    const exitCode = await proc.exited;
+    if (exitCode !== 0) {
+      const stderr = await new Response(proc.stderr).text();
+      throw new Error(`Error al comprimir el paquete ZIP (${exitCode}): ${stderr}`);
+    }
+  }
+
+  const result: PackageResult = {
+    outDir: ctx.outDir,
+    zipPath: zipPath ? resolvedZipPath : "",
+    manifestPath,
+    stats: {
+      items: manifest.stats.items,
+      resources: manifest.stats.resources,
+      assets: processedAssets.length,
+    },
+  };
+
+  for (const hook of hooks.afterPackage) {
+    await hook(result, ctx);
+  }
+
+  return result;
+}
+
+async function materializeNodes(
+  nodes: CourseNode[],
+  outDir: string,
+  state: { itemCounter: number }
+): Promise<void> {
+  for (const node of nodes) {
+    state.itemCounter += 1;
+    const currentId = state.itemCounter;
+
+    if (node.type === "wrapper") {
+      await materializeNodes(node.children, outDir, state);
+    } else if (node.type === "html") {
+      await writeHtmlNode(node, outDir);
+    } else if (node.type === "contentservice") {
+      await writeContentServiceNode(node, currentId, outDir);
+    }
+  }
+}
+
+async function writeHtmlNode(node: HtmlNode, outDir: string): Promise<void> {
+  const dest = path.join(outDir, `${node.slug}.html`);
+  await mkdir(path.dirname(dest), { recursive: true });
+
+  if (node.content !== undefined) {
+    await Bun.write(dest, node.content);
+  } else if (node.sourcePath) {
+    const file = Bun.file(node.sourcePath);
+    if (!(await file.exists())) {
+      throw new Error(`No se encontró el archivo fuente para "${node.slug}": ${node.sourcePath}`);
+    }
+    await Bun.write(dest, file);
+  } else {
+    // HTML mínimo por defecto si no se proveyó contenido ni archivo fuente
+    const placeholder = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeXml(node.title)}</title>
+</head>
+<body>
+  <h1>${escapeXml(node.title)}</h1>
+</body>
+</html>
+`;
+    await Bun.write(dest, placeholder);
+  }
+}
+
+async function writeContentServiceNode(
+  node: ContentServiceNode,
+  itemId: number,
+  outDir: string
+): Promise<void> {
+  const csTopicPath = path.join(outDir, `cs_topic_${itemId}.xml`);
+  const zipRelPath = `contentservice_objects/${node.contentId}_latest.zip`;
+  const zipAbsPath = path.join(outDir, zipRelPath);
+
+  const topicXml = `<content-service-topic>
+  <source>contentservice_objects\\${node.contentId}_latest.zip</source>
+  <content-id>${node.contentId}</content-id>
+  <revision-tag>latest</revision-tag>
+  <is-non-lti>True</is-non-lti>
+  <content-title>${escapeXml(node.slug)}.zip</content-title>
+  <recommended-player>${node.recommendedPlayer}</recommended-player>
+  <player-show-nav-bar>${node.showNavBar ? "True" : "False"}</player-show-nav-bar>
+  <review-retake>${node.reviewRetake ? "True" : "False"}</review-retake>
+  <create-grade>${node.createGrade ? "True" : "False"}</create-grade>
+  <grade-calculation-method>${node.gradeCalculationMethod}</grade-calculation-method>
+</content-service-topic>
+`;
+  await Bun.write(csTopicPath, topicXml);
+
+  if (node.sourceDir) {
+    const scorm = new ScormBuilder();
+    await scorm.packDirectory({
+      sourceDir: node.sourceDir,
+      zipPath: zipAbsPath,
+      identifier: node.contentId,
+      title: node.title,
+      entryHref: node.entry,
+    });
+  }
+}

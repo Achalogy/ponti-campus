@@ -1,0 +1,37 @@
+---
+const asignatura = "Inteligencia Artificial Aplicada";
+const objetivos = [
+  "Componer módulos reutilizables con .use().",
+  "Compilar archivos .astro + Tailwind CSS directamente con astroPlugin().",
+  "Generar paquetes IMSCP + D2L y SCORM 1.2 válidos.",
+];
+---
+
+<!DOCTYPE html>
+<html lang="es-co">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Presentación - {asignatura}</title>
+  </head>
+  <body class="bg-slate-50 text-slate-800 antialiased">
+    <main class="mx-auto max-w-3xl px-6 py-10">
+      <div class="rounded-xl border-l-4 border-sky-600 bg-sky-50 p-6 shadow-sm">
+        <h1 class="text-2xl font-bold text-slate-900">Bienvenido a {asignatura}</h1>
+        <p class="mt-2 text-slate-700">
+          Esta página fue compilada literalmente desde un archivo
+          <code class="rounded bg-slate-200 px-1.5 py-0.5 text-sm">.astro</code>
+          con <strong>Tailwind CSS</strong>.
+        </p>
+      </div>
+      <h2 class="mt-8 text-lg font-semibold text-slate-900">Objetivos de aprendizaje</h2>
+      <ul class="mt-3 list-disc space-y-2 pl-5 text-slate-700">
+        {objetivos.map((item) => <li>{item}</li>)}
+      </ul>
+    </main>
+  </body>
+</html>
+
+<style is:global>
+  @import "tailwindcss";
+</style>
